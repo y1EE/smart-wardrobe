@@ -1,8 +1,0 @@
-Smart Wardrobe v0.3.7.2 — 批次衣物屬性分析
-
-前端：大量匯入新增「免費批次分析屬性」、「AI 分析未確定項目」，每件衣物可手動調整適用場合、風格、季節、厚薄。
-AI：需先將 cloudflare-worker/worker.js 部署至既有 Worker；新增 POST /analyze-clothing，沿用 OPENAI_API_KEY 與 OPENAI_MODEL。
-去背：保留 v0.3.7.1 瀏覽器端批次去背。
-注意：規則式分析只根據名稱與分類，不能讀取照片；AI 需使用者確認才送出，會消耗 OpenAI API 額度。
-建議先備份 JSON，並用 3–5 件衣物測試；尚未經 iPhone 實機驗證。
-請先部署 Worker 再部署前端，否則 AI 分析按鈕會回傳 404。
