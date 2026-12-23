@@ -82,3 +82,22 @@ input[hidden]{display:none!important}
 
 /* v0.3.7.2 batch attribute suggestions */
 .batch-attributes{margin:10px 0;padding:10px;border:1px solid var(--border,#ddd);border-radius:10px}.batch-occasion-grid{display:flex;flex-wrap:wrap;gap:8px 14px;margin:8px 0}.batch-occasion-grid label{display:inline-flex;align-items:center;gap:5px;font-size:13px}.batch-attributes .batch-field-row{display:flex;flex-wrap:wrap;gap:8px}.batch-attributes .batch-field-row label{flex:1;min-width:105px}.batch-attributes select{width:100%}
+
+/* v0.3.7.3: compact closet header and unified import */
+.section-head:has(.closet-actions){display:flex;align-items:center;gap:10px;flex-wrap:nowrap;min-width:0}
+.closet-title{min-width:0;white-space:nowrap;flex:1;font-size:clamp(14px,4vw,18px)!important;letter-spacing:-.03em}
+.closet-total{white-space:nowrap;font-size:.88em;font-weight:600}
+.closet-actions{display:flex;align-items:center;gap:7px;flex:none;white-space:nowrap}
+.closet-actions button{padding:9px 11px;font-size:13px;white-space:nowrap}
+@media(max-width:365px){.section-head:has(.closet-actions){gap:5px}.closet-actions{gap:5px}.closet-actions button{padding:8px;font-size:12px}.closet-title{font-size:13px!important}}
+.import-intro{margin:2px 0 12px;line-height:1.5}
+.import-source-label{font-size:12px;color:#72869b;font-weight:700;margin:8px 0 2px}
+.batch-dialog .batch-upload{background:#f6f9fb;border:1px dashed #b7c9d9;margin:8px 0;padding:13px;border-radius:14px}
+.batch-dialog #batchOpenOrderBtn{display:block;width:100%;text-align:center;margin:8px 0 18px;padding:13px;border:1px solid #d9e3ed;background:#f0f4f8}
+.import-advanced{margin:12px 0;border-top:1px solid #e7ebef;padding:10px 0 0}
+.import-advanced summary{cursor:pointer;font-size:13px;font-weight:600;color:#627d98;list-style:revert}
+.import-advanced .card{margin-top:12px}
+.order-dialog .order-dialog-inner,.batch-dialog .batch-inner{line-height:1.5}
+.order-dialog .order-dialog-head h2,.batch-dialog .batch-head h2{margin:0;font-size:20px}
+.order-dialog .order-actions,.batch-dialog .batch-actions{box-shadow:0 -4px 12px #ffffffc9}
+@media(max-width:460px){.batch-dialog .batch-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.batch-dialog .batch-actions button{min-width:0;padding:10px 7px;font-size:12px}}
