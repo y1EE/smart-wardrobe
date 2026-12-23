@@ -1,3 +1,7 @@
+Smart Wardrobe v0.3.7.5 — 大量匯入＋台灣官網照片搜尋（詳見 RELEASE-v0.3.7.5.txt）。Worker 必須更新。
+
+Smart Wardrobe v0.3.7.4 — 訂單匯入介面精簡（詳見 RELEASE-v0.3.7.4.txt）。前端與 Worker 建議一起更新。
+
 Smart Wardrobe v0.3.6.8
 
 更新：商品分享文字即使沒有網址，也能依商品編號配對；支援多個【商品】區塊；未取得網址時提供官網搜尋，不會假造商品頁 URL。

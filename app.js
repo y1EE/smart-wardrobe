@@ -370,12 +370,13 @@ function parseProductShareBatch(raw, fallbackBrand=''){
 }
 function orderKey(x){return [x.brand||'',x.orderId||'',x.sku||'',x.name.trim().toLowerCase(),x.color.trim().toLowerCase(),x.size.trim().toLowerCase()].join('|')}
 function orderMerge(incoming){for(const x of incoming){let old=orderDraft.find(y=>orderKey(y)===orderKey(x));if(old){old.quantity=Math.max(old.quantity,x.quantity||1);continue}orderDraft.push(x)}renderOrderDraft()}
-function openOrderImporter(){orderDraft=[];orderOCRStatus='';const dlg=$('#orderDialog');dlg.showModal();$('#geminiStatus').textContent='';$('#productShareStatus').textContent='';$('#productShareText').value='';renderOrderDraft()}
+async function openOrderImporter(){orderOCRStatus='';orderFilterMissing=false;$('#orderImages').value='';$('#orderAutoCutout').checked=autoCutoutOn();const dlg=$('#orderDialog');dlg.showModal();$('#geminiStatus').textContent='';$('#productShareStatus').textContent='';$('#productShareText').value='';
+ orderDraft=[];try{const saved=await transaction('studio','readonly',st=>st.get('orderDraft'));if(saved?.items?.length){orderDraft=saved.items;$('#geminiStatus').textContent=`已恢復上次未完成的 ${orderDraft.length} 件商品。`}}catch{}
+ renderOrderDraft()}
 function officialSearchUrl(x){
  const brand=x.brand==='GU'?'GU':x.brand==='UNIQLO'?'UNIQLO':'';
- const q=[brand,x.sku,x.color,x.name].filter(Boolean).join(' ');
- const domain=brand==='GU'?'gu-global.com/tw':brand==='UNIQLO'?'uniqlo.com/tw':'';
- return 'https://www.google.com/search?tbm=isch&q='+encodeURIComponent((domain?'site:'+domain+' ':'')+q);
+ const q=[brand,x.sku,x.color].filter(Boolean).join(' ')||[brand,x.name].filter(Boolean).join(' ');
+ return 'https://www.google.com/search?tbm=isch&q='+encodeURIComponent(q);
 }
 async function officialPhotoLookup(x,providedUrl=''){
  const base=SMART_WARDROBE_WORKER;
@@ -384,7 +385,43 @@ async function officialPhotoLookup(x,providedUrl=''){
  const data=await r.json().catch(()=>({error:'搜尋服務回傳格式錯誤'}));
  if(!r.ok)throw Error(data.error||'搜尋失敗');return data;
 }
-function renderOrderDraft(){const area=$('#orderResults');if(!area)return;$('#orderOCRStatus').textContent=orderOCRStatus;area.innerHTML=orderDraft.map((x,i)=>`<div class="order-entry" data-order-index="${i}"><div class="order-entry-head"><label><input type="checkbox" data-order-field="include" ${x.include?'checked':''}> 匯入這件</label><span class="muted">${esc(x.orderId?'訂單末四碼 '+x.orderId.slice(-4):'訂單編號未辨識')}</span></div><label>名稱<input data-order-field="name" value="${esc(x.name)}"></label><div class="order-two"><label>品牌<select data-order-field="brand">${orderBrands.map(b=>`<option ${b===x.brand?'selected':''}>${b}</option>`).join('')}</select></label><label>分類<select data-order-field="category">${[...studioCategories,'排除'].map(c=>`<option ${c===x.category?'selected':''}>${c}</option>`).join('')}</select></label></div><div class="order-two"><label>商品編號<input data-order-field="sku" value="${esc(x.sku)}"></label><label>顏色<input data-order-field="color" value="${esc(x.color)}"></label></div><div class="order-two"><label>尺寸<input data-order-field="size" value="${esc(x.size)}"></label><label>單價 NT$<input type="number" min="0" data-order-field="price" value="${x.price??''}" placeholder="未提供"></label></div><div class="official-photo-panel"><div class="order-photo-row">${x.photo?`<img class="order-thumb" src="${x.photo}" alt="商品照片">`:`<div class="order-photo-empty">尚無商品照片</div>`}<div class="order-photo-actions"><button type="button" class="small-btn secondary" data-official-search="${i}">搜尋官方照片</button><a href="${esc(officialSearchUrl(x))}" target="_blank" rel="noopener noreferrer" class="official-link">開啟官方搜尋</a><small class="muted">${esc(x.photoSource==='official'?'已從官方頁面選取照片，請確認顏色與款式':x.photo?'已手動上傳照片':'不會使用訂單截圖當商品照')}</small></div></div>${x.officialUrl?`<p class="muted">✓ 已透過 App 分享文字取得官方商品網址</p>`:""}${x.officialUrl?`<button type="button" class="small-btn secondary" data-official-verify="${i}">依分享網址讀取照片</button>`:""}<p class="muted official-status">${esc(x.photoStatus||'')}</p><label>或自行上傳商品照片<input type="file" accept="image/*" data-order-photo></label></div><button type="button" class="secondary small-btn" data-order-remove="${i}">移除此項</button></div>`).join('')||'<p class="muted">尚無辨識結果。可上傳截圖進行辨識，或貼上訂單文字後分析。</p>';$('#orderSaveBtn').textContent=`確認加入衣櫃（${orderDraft.filter(x=>x.include&&x.category!=='排除').length} 件）`}
+// v0.3.7.4 精簡訂單匯入：三步驟（上傳截圖 → 確認商品與照片 → 加入衣櫃），每件商品一張精簡卡，細節收在「編輯」。
+function orderActiveItems(){return orderDraft.filter(x=>x.include&&x.category!=='排除')}
+function orderMetaText(x){return [x.brand&&x.brand!=='其他'?x.brand:'',x.sku,x.color,x.size,x.price!=null&&x.price!==''?'NT$'+x.price:'',x.category].filter(Boolean).join(' · ')}
+function orderUpdateCount(){
+ const active=orderActiveItems(),n=active.length,noPhoto=active.filter(x=>!x.photo).length,btn=$('#orderSaveBtn');
+ if(btn){btn.textContent=n?`加入衣櫃（${n} 件）`:'請勾選要加入的商品';btn.disabled=!n}
+ const step=!orderDraft.length?1:noPhoto?2:3;
+ document.querySelectorAll('#orderSteps li').forEach(li=>{const s=Number(li.dataset.step);li.classList.toggle('is-active',s===step);li.classList.toggle('is-done',s<step)});
+ const head=$('#orderListHead');if(head)head.innerHTML=`<span>${orderDraft.length} 件商品</span><span class="muted">${n?(noPhoto?`${noPhoto} 件還沒有照片`:'照片都齊了 ✓'):'未勾選任何商品'}</span>`;
+}
+function orderCardHTML(x,i){
+ const photo=x.photo?`<img src="${esc(x.photo)}" alt="">`:`<span>${x.photoBusy?'處理中…':'＋<br>照片'}</span>`;
+ const toggle=x.photoCutoutData&&x.photoOriginal?`<button type="button" class="chip" data-photo-toggle="${i}">${x.photoCutout?'看原圖':'用去背'}</button>`:'';
+ const actions=x.photo?`<button type="button" class="chip" data-photo-paste="${i}">📋 換照片</button>${toggle}`:`<button type="button" class="chip chip-primary" data-photo-paste="${i}">📋 貼上照片</button><a class="chip" href="${esc(officialSearchUrl(x))}" target="_blank" rel="noopener noreferrer">找圖 ↗</a>`;
+ const edit=x._editing?`<div class="oc-edit">
+  <label>名稱<input data-order-field="name" value="${esc(x.name)}"></label>
+  <div class="order-two"><label>分類<select data-order-field="category">${[...studioCategories,'排除'].map(c=>`<option ${c===x.category?'selected':''}>${c}</option>`).join('')}</select></label><label>品牌<select data-order-field="brand">${orderBrands.map(b=>`<option ${b===x.brand?'selected':''}>${b}</option>`).join('')}</select></label></div>
+  <div class="order-two"><label>商品編號<input data-order-field="sku" value="${esc(x.sku)}" inputmode="numeric"></label><label>顏色<input data-order-field="color" value="${esc(x.color)}"></label></div>
+  <div class="order-two"><label>尺寸<input data-order-field="size" value="${esc(x.size)}"></label><label>單價 NT$<input type="number" min="0" data-order-field="price" value="${x.price??''}"></label></div>
+  <div class="oc-edit-photo"><span class="muted">照片其他來源</span><div class="order-url-row"><input type="url" placeholder="貼上圖片網址 https://…" data-photo-url-input="${i}"><button type="button" class="chip" data-photo-url="${i}">讀取</button></div>
+  <div class="row"><button type="button" class="chip" data-official-search="${i}">自動找官方圖</button>${x.officialUrl?`<button type="button" class="chip" data-official-verify="${i}">依分享網址讀取</button>`:''}${x.photoOriginal?`<button type="button" class="chip" data-photo-recut="${i}">重新去背</button>`:''}</div></div>
+  ${x.photoDiag?.length?`<details class="oc-diag"><summary>找圖診斷（回報問題時可複製）</summary><pre>${esc(x.photoDiag.join('\n'))}</pre></details>`:''}
+  <div class="oc-edit-foot"><button type="button" class="text-btn danger-text" data-order-remove="${i}">移除這件</button><button type="button" class="chip chip-primary" data-order-edit="${i}">完成</button></div>
+ </div>`:'';
+ return `<article class="oc${x.include?'':' is-off'}${x._editing?' is-editing':''}${orderFilterMissing&&x.photo&&!x._editing?' is-hidden':''}" data-order-index="${i}">
+ <div class="oc-main"><label class="oc-photo${x.photoCutout?' is-cutout':''}" aria-label="從相簿選照片">${photo}<input type="file" accept="image/*" data-order-photo hidden></label>
+ <div class="oc-body"><div class="oc-title"><input type="checkbox" class="oc-check" data-order-field="include" aria-label="加入這件" ${x.include?'checked':''}><strong class="oc-name">${esc(x.name||'未命名商品')}</strong>${x._editing?'':`<button type="button" class="oc-edit-btn" data-order-edit="${i}">編輯</button>`}</div>
+ <p class="oc-meta">${esc(orderMetaText(x))}</p><div class="oc-actions">${actions}</div>${x.photoStatus?`<small class="oc-status">${esc(x.photoStatus)}</small>`:''}</div></div>${edit}</article>`;
+}
+function renderOrderDraft(){
+ const area=$('#orderResults');if(!area)return;const st=$('#orderOCRStatus');if(st)st.textContent=orderOCRStatus;
+ const has=orderDraft.length>0;
+ area.innerHTML=has?`<div class="order-list-head" id="orderListHead"></div>`+orderBulkBarHTML()+orderDraft.map(orderCardHTML).join('')+`<p class="order-tip muted">還沒有照片的商品：按「找圖」→ 在 Google 長按正確照片選「拷貝」→ 回來按「📋 貼上照片」。</p>`:'';
+ const drop=$('#orderDrop');if(drop){drop.classList.toggle('is-compact',has);$('#orderDropTitle').textContent=has?'再加入截圖':'選擇訂單截圖';$('#orderDropHint').hidden=has}
+ const actions=$('#orderActions');if(actions)actions.hidden=!has;
+ orderUpdateCount();saveOrderDraftSoon();
+}
 function orderScript(){return new Promise((res,rej)=>{if(window.Tesseract)return res();let script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';script.onload=res;script.onerror=()=>rej(Error('無法下載 OCR 程式，請檢查網路連線'));document.head.appendChild(script)})}
 async function orderOCR(files){if(orderOCRBusy)return;orderOCRBusy=true;$('#orderOCRBtn').disabled=true;try{await orderScript();orderOCRStatus='載入繁體中文辨識模型中，首次使用可能需要一些時間…';renderOrderDraft();const worker=await Tesseract.createWorker('chi_tra+eng',1,{logger:m=>{if(m.status){orderOCRStatus=`辨識中：${m.status} ${m.progress?Math.round(m.progress*100)+'%':''}`;$('#orderOCRStatus').textContent=orderOCRStatus}}});try{for(let i=0;i<files.length;i++){orderOCRStatus=`正在辨識第 ${i+1} / ${files.length} 張截圖…`;renderOrderDraft();let result=await worker.recognize(files[i]);let raw=result.data.text;$('#orderText').value+=($('#orderText').value?'\n':'')+raw;orderMerge(parseOrderText(raw,$('#orderBrand').value))}}finally{await worker.terminate()}orderOCRStatus='辨識完成。請逐項確認資料，漏辨識時可直接修改文字或手動新增。'}catch(err){orderOCRStatus='辨識未完成：'+err.message+'。可改用「貼上文字分析」或手動新增。'}finally{orderOCRBusy=false;$('#orderOCRBtn').disabled=false;renderOrderDraft()}}
 $('#orderOCRBtn').addEventListener('click',()=>{let f=$('#orderImages').files;if(!f.length)return alert('請先選擇訂單截圖');orderOCR([...f])});
@@ -455,27 +492,57 @@ $('#productShareImportBtn').addEventListener('click',()=>{
  renderOrderDraft();
  status.textContent=`解析 ${result.items.length} 項（含無網址商品）：配對 ${matched} 項、新增 ${added} 項。`+(result.errors.length?' 未成功：'+result.errors.join('；'):'')+(unmatched.length?' 新增商品請確認顏色及尺寸。':'');
 });
-$('#orderAddBtn').addEventListener('click',()=>{orderDraft.push({name:'',brand:$('#orderBrand').value,orderId:'',date:'',color:'',size:'',sku:'',price:null,quantity:1,category:'上衣',photo:null,include:true});renderOrderDraft()});
-$('#orderResults').addEventListener('input',e=>{let parent=e.target.closest('[data-order-index]');if(!parent)return;let x=orderDraft[Number(parent.dataset.orderIndex)],field=e.target.dataset.orderField;if(!field)return;x[field]=field==='include'?e.target.checked:field==='price'?(e.target.value===''?null:Number(e.target.value)):e.target.value;$('#orderSaveBtn').textContent=`確認加入衣櫃（${orderDraft.filter(x=>x.include&&x.category!=='排除').length} 件）`});
-$('#orderResults').addEventListener('change',async e=>{let parent=e.target.closest('[data-order-index]');if(!parent)return;let x=orderDraft[Number(parent.dataset.orderIndex)];if(e.target.matches('[data-order-photo]')){let file=e.target.files[0];if(file){x.photo=await compressPhoto(file);x.photoSource='manual';x.photoStatus='已選擇自行上傳的照片';renderOrderDraft()}}else if(e.target.dataset.orderField){let field=e.target.dataset.orderField;x[field]=field==='include'?e.target.checked:e.target.value;$('#orderSaveBtn').textContent=`確認加入衣櫃（${orderDraft.filter(x=>x.include&&x.category!=='排除').length} 件）`}});
-$('#orderResults').addEventListener('click',async e=>{
- const search=e.target.closest('[data-official-search]'),verify=e.target.closest('[data-official-verify]');
- if(!search&&!verify)return;
- const i=Number((search||verify).dataset[search?'officialSearch':'officialVerify']),x=orderDraft[i];if(!x)return;
- const btn=search||verify;btn.disabled=true;x.photoStatus='正在查詢官方商品頁…';renderOrderDraft();
- try{
-  const data=await officialPhotoLookup(x,verify?(x.officialUrl||''):'');
-  if(data.imageUrl&&data.productUrl){
-   x.officialUrl=data.productUrl;x.photoStatus='找到官方候選照片；正在讀取圖片…';renderOrderDraft();
-   // Official image URLs are shown directly: storefront CDNs may block CORS downloads.
-   // The user confirms the photo before saving; the URL is stored in IndexedDB.
-   x.photo=data.imageUrl;x.photoSource='official';x.photoStatus='已取得官方候選照片（外部圖片連結），請人工核對款式及顏色；若需離線使用請自行下載後上傳';
-  }else{x.photoStatus=data.message||'未找到可確認的官方照片，請開啟官方搜尋並貼上商品頁網址';}
- }catch(err){x.photoStatus='搜尋未完成：'+err.message+'。可開啟官方搜尋或自行上傳。'}
- renderOrderDraft();
+$('#orderAddBtn').addEventListener('click',()=>{orderDraft.push({name:'',brand:$('#orderBrand').value,orderId:'',date:'',color:'',size:'',sku:'',price:null,quantity:1,category:'上衣',photo:null,include:true,_editing:true});$('#orderAddBtn').closest('details').open=false;renderOrderDraft();$('#orderResults .oc:last-of-type')?.scrollIntoView({behavior:'smooth',block:'center'})});
+function orderSetField(e){
+ const card=e.target.closest('[data-order-index]');if(!card)return;const x=orderDraft[Number(card.dataset.orderIndex)],field=e.target.dataset.orderField;if(!x||!field)return;
+ x[field]=field==='include'?e.target.checked:field==='price'?(e.target.value===''?null:Number(e.target.value)):e.target.value;
+ // 更新卡片上的摘要，不重繪整張卡，避免輸入時跳掉焦點。
+ card.querySelector('.oc-name').textContent=x.name||'未命名商品';card.querySelector('.oc-meta').textContent=orderMetaText(x);card.classList.toggle('is-off',!x.include);orderUpdateCount();saveOrderDraftSoon();
+}
+$('#orderResults').addEventListener('input',orderSetField);
+$('#orderResults').addEventListener('change',async e=>{
+ if(e.target.matches('[data-order-photo]')){const card=e.target.closest('[data-order-index]'),x=orderDraft[Number(card?.dataset.orderIndex)],file=e.target.files[0];if(x&&file)await setDraftPhoto(x,file,'manual');return}
+ if(e.target.dataset.orderField)orderSetField(e);
 });
-$('#orderResults').addEventListener('click',e=>{let b=e.target.closest('[data-order-remove]');if(!b)return;orderDraft.splice(Number(b.dataset.orderRemove),1);renderOrderDraft()});
-$('#orderSaveBtn').addEventListener('click',async()=>{const selected=orderDraft.filter(x=>x.include&&x.category!=='排除'&&x.name.trim());if(!selected.length)return alert('請先選擇至少一件衣物');let added=0,duplicate=0;try{for(const x of selected){const key=orderKey(x);if(items.some(it=>it.importKey===key)){duplicate++;continue}const item={id:uid(),name:x.name.trim(),category:x.category,color:x.color,style:'',season:'all',status:'owned',notes:[x.brand,x.sku?'商品編號 '+x.sku:'',x.size?'尺寸 '+x.size:'',x.price!=null?'購入價 NT$'+x.price:'',x.date?'購入日期 '+x.date:''].filter(Boolean).join(' · '),brand:x.brand,sku:x.sku,size:x.size,price:x.price,orderDate:x.date,importKey:key};if(x.officialUrl)item.officialUrl=x.officialUrl;if(x.photo){item.photo=x.photo;item.photoOriginal=x.photo;item.photoCutout=false;item.photoSource=x.photoSource||'manual'}await put(STORE,item);items.push(item);added++}$('#orderDialog').close();await load();alert(`匯入完成：新增 ${added} 件，略過重複 ${duplicate} 件。`)}catch(err){await load();alert('部分匯入失敗：'+err.message)}});
+$('#orderResults').addEventListener('click',async e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.orderEdit!==undefined){const x=orderDraft[Number(b.dataset.orderEdit)];x._editing=!x._editing;renderOrderDraft();return}
+ if(b.dataset.orderRemove!==undefined){orderDraft.splice(Number(b.dataset.orderRemove),1);renderOrderDraft();return}
+ const search=b.dataset.officialSearch,verify=b.dataset.officialVerify;
+ if(search!==undefined||verify!==undefined){const x=orderDraft[Number(search??verify)];if(!x)return;await orderFindOfficial(x,verify!==undefined);return}
+});
+async function orderFindOfficial(x,useShareUrl){
+ x.photoBusy=true;x.photoStatus='正在找官方照片…';renderOrderDraft();
+ try{const data=await officialPhotoLookup(x,useShareUrl||x.officialUrl?(x.officialUrl||''):'');
+  x.photoDiag=data.tried||null;if(data.imageUrl){if(data.productUrl)x.officialUrl=data.productUrl;x.photoBusy=false;await setDraftPhoto(x,data.imageUrl,'official');if(data.colorMatched===false&&x.photo)x.photoStatus='找到商品但沒對到顏色，請確認照片顏色';renderOrderDraft();return true}
+  x.photoStatus='找不到官方照片，請按「找圖」';
+ }catch(err){x.photoStatus='找不到官方照片，請按「找圖」'}
+ x.photoBusy=false;renderOrderDraft();return false;
+}
+// 辨識完成後，背景自動幫還沒照片的商品試一次官方圖；找不到就保持安靜，只顯示「找圖」。
+async function orderAutoPhotos(force){
+ const targets=orderActiveItems().filter(x=>!x.photo&&x.sku&&(force||!x._autoTried));if(!targets.length)return;
+ const status=$('#geminiStatus');let done=0,found=0,next=0;orderAutoBusy=true;renderOrderDraft();
+ const work=async()=>{while(next<targets.length){const x=targets[next++];x._autoTried=true;const ok=await orderFindOfficial(x,false);if(ok&&x.photo)found++;else if(!force)x.photoStatus='';done++;status.textContent=`正在找官方照片 ${done}/${targets.length}…`}};
+ try{await Promise.all([work(),work()])}finally{orderAutoBusy=false}
+ const left=orderActiveItems().filter(x=>!x.photo).length;
+ status.textContent=`自動找到 ${found} 件官方照片`+(left?`，${left} 件還沒有照片（可按「找圖」或批次上傳）。`:'，照片都齊了。');renderOrderDraft();
+}
+$('#orderSaveBtn').addEventListener('click',async()=>{
+ const selected=orderDraft.filter(x=>x.include&&x.category!=='排除'&&x.name.trim());if(!selected.length)return;
+ const btn=$('#orderSaveBtn');btn.disabled=true;let added=0,duplicate=0;
+ try{for(const x of selected){const key=orderKey(x);if(geminiIsDuplicate(x)){duplicate++;continue} // 同品牌＋編號＋顏色＋尺寸也算重複（含從匯入清單加入的）
+  // 直接加入時先套用免費規則推測場合／風格／季節／厚薄，之後可在衣櫃修改。
+  const attr=batchRule(x);
+  const item={id:uid(),name:x.name.trim(),category:x.category,color:x.color,style:attr.style,season:attr.season,warmth:attr.warmth,occasions:attr.occasions,attributeSource:'rule',attributeConfidence:attr.confidence,status:'owned',notes:[x.brand,x.sku?'商品編號 '+x.sku:'',x.size?'尺寸 '+x.size:'',x.price!=null?'購入價 NT$'+x.price:'',x.date?'購入日期 '+x.date:''].filter(Boolean).join(' · '),brand:x.brand,sku:x.sku,size:x.size,price:x.price,orderDate:x.date,importKey:key};
+  if(x.officialUrl)item.officialUrl=x.officialUrl;
+  if(x.photo){item.photo=x.photo;item.photoOriginal=x.photoOriginal||x.photo;item.photoCutout=!!x.photoCutout;if(x.photoCutout)item.cutoutMethod='auto';item.photoSource=x.photoSource||'manual'}
+  await put(STORE,item);items.push(item);added++}
+  orderDraft=orderDraft.filter(x=>!selected.includes(x));saveOrderDraftNow();$('#orderDialog').close();await load();alert(`已加入 ${added} 件`+(duplicate?`，${duplicate} 件已在衣櫃中而略過`:'')+'。');
+ }catch(err){await load();alert('部分匯入失敗：'+err.message)}finally{btn.disabled=false}
+});
+// 選好截圖就自動辨識，不需要再按一次按鈕。
+$('#orderImages').addEventListener('change',e=>{if(!e.target.files.length)return;$('#geminiImportBtn').click();setTimeout(()=>{e.target.value=''},0)});
 
 
 // v0.3.5.1: Gemini vision via private Cloudflare Worker; never place API key in the frontend.
@@ -499,11 +566,11 @@ function geminiDiagnosticText(payload, response){
 $('#geminiImportBtn').addEventListener('click',async()=>{
  const btn=$('#geminiImportBtn'),status=$('#geminiStatus'),files=[...$('#orderImages').files],url=SMART_WARDROBE_WORKER;
  if(!/^https:\/\/[a-z0-9.-]+(?:\:[0-9]+)?(?:\/[^?#]*)?$/i.test(url))return alert('請輸入 Cloudflare Worker 的 HTTPS 網址');
- if(!files.length)return alert('請先選擇訂單截圖');if(files.length>8)return alert('每次最多匯入 8 張截圖');
+ if(!files.length)return;if(files.length>20)return alert('一次最多 20 張截圖，請分批選擇（已辨識的商品會保留）');
  btn.disabled=true;let pending=0,skipped=0;
  try{
   for(let i=0;i<files.length;i++){
-   status.textContent=`AI 分析中：${i+1}/${files.length} 張…`;const base64=await geminiImage(files[i]);
+   status.textContent=`AI 辨識中（${i+1}/${files.length} 張），約 10–20 秒…`;$('#orderDrop').classList.add('is-busy');const base64=await geminiImage(files[i]);
    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),45000);let response;
    try{response=await fetch(url+'/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:base64,mimeType:'image/jpeg',brand:$('#orderBrand').value}),signal:ctrl.signal})}finally{clearTimeout(timer)}
    const payload=await response.json().catch(()=>({error:'Worker 回傳格式錯誤'}));
@@ -517,10 +584,10 @@ $('#geminiImportBtn').addEventListener('click',async()=>{
    }
    renderOrderDraft(); // Keep already-recognized results if a later image fails.
   }
-  status.textContent=`辨識完成：待確認 ${pending} 件，略過 ${skipped} 件。尚未加入衣櫃。`;
-  alert(status.textContent+'\n請在下方檢查商品，最後按「確認加入衣櫃」。');
+  status.textContent=`辨識完成：待確認 ${pending} 件，略過 ${skipped} 件。請確認商品與照片。`;
+  orderAutoPhotos();
  }catch(err){renderOrderDraft();status.textContent='AI 匯入中斷：'+err.message+`\n已保留 ${pending} 件待確認商品，尚未新增衣物。`;}
- finally{btn.disabled=false}
+ finally{btn.disabled=false;$('#orderDrop').classList.remove('is-busy')}
 });
 $('#geminiUndoBtn').addEventListener('click',async()=>{
  const ids=JSON.parse(localStorage.getItem('sw-gemini-last-import')||'[]');if(!ids.length)return alert('沒有可復原的 AI 匯入紀錄');
@@ -580,4 +647,96 @@ $('#batchRuleBtn').onclick=batchRules;$('#batchAiBtn').onclick=()=>batchAiSelect
 $('#batchCloseBtn').onclick=()=>{if(batchBusy){batchStatus('正在處理去背，請等待完成後再關閉。');return}$('#batchDialog').close()};
 $('#batchDialog').addEventListener('cancel',e=>{if(batchBusy)e.preventDefault()});
 $('#batchOpenOrderBtn').onclick=()=>{if(batchBusy)return;$('#batchDialog').close();openOrderImporter()};
-$('#orderToBatchBtn').onclick=()=>{const selected=orderDraft.filter(x=>x.include&&x.category!=='排除'&&x.name.trim());if(!selected.length)return alert('請先勾選要加入批次清單的商品');let count=0;for(const x of selected){const exists=batchDraft.some(b=>b.source==='order'&&b.brand===x.brand&&b.sku&&b.sku===x.sku&&b.color===x.color&&b.size===x.size);if(exists)continue;batchDraft.push(batchRecord({...x,source:'order'}));count++}$('#orderDialog').close();openBatchImporter();batchStatus(`已從訂單加入 ${count} 件商品。可再補充照片，或批次去背後確認加入衣櫃。`)};
+$('#orderToBatchBtn').onclick=()=>{const selected=orderDraft.filter(x=>x.include&&x.category!=='排除'&&x.name.trim());if(!selected.length)return alert('請先勾選要加入批次清單的商品');let count=0;for(const x of selected){const exists=batchDraft.some(b=>b.source==='order'&&b.brand===x.brand&&b.sku&&b.sku===x.sku&&b.color===x.color&&b.size===x.size);if(exists)continue;batchDraft.push(batchRecord({...x,source:'order'}));count++}orderDraft=orderDraft.filter(x=>!selected.includes(x));saveOrderDraftNow();$('#orderDialog').close();openBatchImporter();batchStatus(`已從訂單加入 ${count} 件商品。可再補充照片，或批次去背後確認加入衣櫃。`)};
+
+
+// v0.3.7.4 照片管線：貼上／相簿／官方圖都轉成本機圖片後自動去背（本機演算法，適合官方白底照，不需下載模型）。
+// 外部圖片網址需經 Worker /image-proxy 下載才能去背與離線顯示；Worker 未更新時退回保存外部連結。
+const AUTO_CUTOUT_KEY='sw-auto-cutout';
+function autoCutoutOn(){return localStorage.getItem(AUTO_CUTOUT_KEY)!=='off'}
+async function proxyImage(url){
+ const r=await fetch(SMART_WARDROBE_WORKER+'/image-proxy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
+ const type=r.headers.get('content-type')||'';
+ if(!r.ok||!type.startsWith('image/')){const data=await r.json().catch(()=>({}));const err=Error(data.error||`圖片下載失敗（HTTP ${r.status}）`);err.status=r.status;throw err}
+ return await r.blob();
+}
+async function photoToDataUrl(src){
+ let blob=src;
+ if(typeof src==='string'){if(src.startsWith('data:'))blob=await (await fetch(src)).blob();else if(/^https:\/\//i.test(src))blob=await proxyImage(src);else throw Error('不支援的圖片來源')}
+ if(!(blob instanceof Blob))throw Error('沒有可用的圖片');
+ return await compressPhoto(blob.type?blob:new Blob([blob],{type:'image/jpeg'}));
+}
+async function analyzeCutout(dataUrl){
+ const im=new Image();im.src=dataUrl;await im.decode();const w=im.naturalWidth,h=im.naturalHeight;
+ const c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(im,0,0);
+ const a=ctx.getImageData(0,0,w,h).data;let clear=0,minX=w,minY=h,maxX=-1,maxY=-1;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){if(a[(y*w+x)*4+3]<20){clear++;continue}if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y}
+ const ratio=clear/(w*h);if(maxX<0)return {ratio:1,dataUrl};
+ const pad=Math.round(Math.max(w,h)*0.03);minX=Math.max(0,minX-pad);minY=Math.max(0,minY-pad);maxX=Math.min(w-1,maxX+pad);maxY=Math.min(h-1,maxY+pad);
+ const t=document.createElement('canvas');t.width=maxX-minX+1;t.height=maxY-minY+1;t.getContext('2d').drawImage(c,minX,minY,t.width,t.height,0,0,t.width,t.height);
+ return {ratio,dataUrl:t.toDataURL('image/png')};
+}
+async function autoCutout(original,tolerance=30,feather=12){
+ const {ratio,dataUrl}=await analyzeCutout(await removePlainBackground(original,tolerance,feather));
+ return {dataUrl,ratio,ok:ratio>=0.08&&ratio<=0.9}; // 透明太少＝背景沒去掉；太多＝衣服被吃掉
+}
+async function setDraftPhoto(x,src,source){
+ x.photoBusy=true;x.photoStatus='';renderOrderDraft();
+ try{
+  let original;
+  try{original=await photoToDataUrl(src)}
+  catch(err){if(typeof src==='string'&&/^https:\/\//i.test(src)&&(err.status===404||err.status===403||err instanceof TypeError)){Object.assign(x,{photo:src,photoOriginal:src,photoCutoutData:null,photoCutout:false,photoSource:source,photoStatus:'已取得照片連結（Worker 未更新，無法去背）'});return}throw err}
+  Object.assign(x,{photoOriginal:original,photo:original,photoSource:source,photoCutoutData:null,photoCutout:false,photoStatus:''});
+  if(autoCutoutOn()){const cut=await autoCutout(original);x.photoCutoutData=cut.dataUrl;if(cut.ok){x.photo=cut.dataUrl;x.photoCutout=true}else x.photoStatus='背景較複雜，先用原圖'}
+ }catch(err){x.photoStatus='照片讀取失敗：'+err.message}
+ finally{x.photoBusy=false;renderOrderDraft()}
+}
+async function readClipboardImage(){
+ if(!navigator.clipboard?.read){if(navigator.clipboard?.readText){const t=(await navigator.clipboard.readText()).trim();if(/^https:\/\//i.test(t))return t}throw Error('這個瀏覽器不能讀取剪貼簿圖片，請點左邊方框從相簿選')}
+ const list=await navigator.clipboard.read();
+ for(const item of list){const type=item.types.find(t=>t.startsWith('image/'));if(type)return await item.getType(type)}
+ for(const item of list){if(item.types.includes('text/plain')){const m=(await (await item.getType('text/plain')).text()).match(/https:\/\/\S+/i);if(m)return m[0]}}
+ throw Error('剪貼簿沒有圖片：請在 Google 長按照片選「拷貝」');
+}
+$('#orderResults').addEventListener('click',async e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.photoPaste!==undefined){const x=orderDraft[Number(b.dataset.photoPaste)];try{const src=await readClipboardImage();await setDraftPhoto(x,src,typeof src==='string'?'url':'clipboard')}catch(err){x.photoStatus=err.message;renderOrderDraft()}}
+ if(b.dataset.photoUrl!==undefined){const i=Number(b.dataset.photoUrl),x=orderDraft[i],v=($(`[data-photo-url-input="${i}"]`)?.value||'').trim();if(!/^https:\/\//i.test(v)){x.photoStatus='請貼上 https:// 開頭的圖片網址';renderOrderDraft();return}await setDraftPhoto(x,v,'url')}
+ if(b.dataset.photoToggle!==undefined){const x=orderDraft[Number(b.dataset.photoToggle)];if(x.photoCutout){x.photo=x.photoOriginal;x.photoCutout=false}else if(x.photoCutoutData){x.photo=x.photoCutoutData;x.photoCutout=true}renderOrderDraft()}
+ if(b.dataset.photoRecut!==undefined){const x=orderDraft[Number(b.dataset.photoRecut)];if(!x?.photoOriginal?.startsWith('data:'))return;
+  const raw=prompt('去背容差（0–100）：衣服被去掉請調低；背景沒去乾淨請調高。',String(x.cutoutTolerance??30));if(raw===null)return;const tol=Number(raw);if(!Number.isFinite(tol)||tol<0||tol>100)return alert('請輸入 0 到 100 的數值');
+  x.cutoutTolerance=tol;x.photoBusy=true;renderOrderDraft();try{const cut=await autoCutout(x.photoOriginal,tol,12);Object.assign(x,{photoCutoutData:cut.dataUrl,photo:cut.dataUrl,photoCutout:true,photoStatus:cut.ok?'':'去背結果可能不完整，可按「看原圖」比較'})}catch(err){x.photoStatus='去背失敗：'+err.message}finally{x.photoBusy=false;renderOrderDraft()}}
+});
+$('#orderAutoCutout').addEventListener('change',e=>localStorage.setItem(AUTO_CUTOUT_KEY,e.target.checked?'on':'off'));
+
+
+// v0.3.7.5 大量匯入：草稿自動保存（關掉視窗或重新整理都不會遺失）、批次工具列、只看缺照片、批次上傳依貨號配對。
+let orderFilterMissing=false,orderAutoBusy=false,orderSaveTimer=null;
+function orderDraftForStorage(){return orderDraft.map(({_editing,photoBusy,...x})=>x)}
+function saveOrderDraftNow(){clearTimeout(orderSaveTimer);const data=orderDraftForStorage();(data.length?put('studio',{id:'orderDraft',items:data,savedAt:Date.now()}):del('studio','orderDraft')).catch(()=>{})}
+function saveOrderDraftSoon(){clearTimeout(orderSaveTimer);orderSaveTimer=setTimeout(saveOrderDraftNow,800)}
+// 少量商品維持精簡畫面；4 件以上才顯示批次工具列。
+function orderBulkBarHTML(){
+ if(orderDraft.length<4)return '';
+ const active=orderActiveItems(),missing=active.filter(x=>!x.photo).length,allOn=orderDraft.every(x=>x.include);
+ return `<div class="order-bulk"><button type="button" class="chip" data-bulk="select">${allOn?'全部取消':'全選'}</button><button type="button" class="chip${orderFilterMissing?' chip-primary':''}" data-bulk="missing">只看缺照片${missing?`（${missing}）`:''}</button><button type="button" class="chip" data-bulk="auto" ${orderAutoBusy||!missing?'disabled':''}>⚡ 全部自動找照片</button><label class="chip">批次上傳照片<input type="file" accept="image/*" multiple hidden id="orderBatchPhotos"></label><button type="button" class="chip" data-bulk="clear">清空清單</button></div>`;
+}
+$('#orderResults').addEventListener('click',async e=>{
+ const b=e.target.closest('[data-bulk]');if(!b)return;const act=b.dataset.bulk;
+ if(act==='select'){const on=!orderDraft.every(x=>x.include);orderDraft.forEach(x=>x.include=on);renderOrderDraft()}
+ if(act==='missing'){orderFilterMissing=!orderFilterMissing;renderOrderDraft()}
+ if(act==='auto')await orderAutoPhotos(true);
+ if(act==='clear'&&confirm(`清空待匯入的 ${orderDraft.length} 件商品？（不會影響衣櫃）`)){orderDraft=[];saveOrderDraftNow();$('#geminiStatus').textContent='';renderOrderDraft()}
+});
+// 批次上傳：檔名含貨號（361204.jpg、GU_361204_69.png）自動配對；其餘依序補給還沒照片的商品。
+$('#orderResults').addEventListener('change',async e=>{
+ if(e.target.id!=='orderBatchPhotos')return;const files=[...e.target.files];if(!files.length)return;
+ const status=$('#geminiStatus'),used=new Set(),plan=[];
+ for(const f of files){const nums=f.name.match(/\d{6}/g)||[];const color=(f.name.replace(/\d{6}/g,'').match(/(?:^|[^\d])(\d{2})(?:[^\d]|$)/)||[])[1];
+  const cand=orderDraft.filter(d=>!used.has(d)&&d.sku&&nums.includes(String(d.sku).replace(/\D/g,'').slice(0,6)));
+  const x=cand.find(d=>color&&String(d.color).startsWith(color))||cand[0];if(x){used.add(x);plan.push([x,f,true])}else plan.push([null,f,false])}
+ for(const p of plan){if(p[0])continue;const x=orderDraft.find(d=>d.include&&!d.photo&&!used.has(d));if(x){used.add(x);p[0]=x}}
+ let n=0;for(const [x,f] of plan){if(!x)continue;n++;status.textContent=`處理照片 ${n}/${plan.filter(p=>p[0]).length}…`;await setDraftPhoto(x,f,'manual')}
+ const bySku=plan.filter(p=>p[0]&&p[2]).length,left=plan.filter(p=>!p[0]).length;
+ status.textContent=`已放入 ${n} 張照片（依貨號配對 ${bySku} 張）`+(left?`，${left} 張沒有對應商品`:'')+'。請檢查照片是否正確。';
+});
