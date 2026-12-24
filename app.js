@@ -412,7 +412,7 @@ function orderCardHTML(x,i){
  return `<article class="oc${x.include?'':' is-off'}${x._editing?' is-editing':''}${orderFilterMissing&&x.photo&&!x._editing?' is-hidden':''}" data-order-index="${i}">
  <div class="oc-main"><label class="oc-photo${x.photoCutout?' is-cutout':''}" aria-label="從相簿選照片">${photo}<input type="file" accept="image/*" data-order-photo hidden></label>
  <div class="oc-body"><div class="oc-title"><input type="checkbox" class="oc-check" data-order-field="include" aria-label="加入這件" ${x.include?'checked':''}><strong class="oc-name">${esc(x.name||'未命名商品')}</strong>${x._editing?'':`<button type="button" class="oc-edit-btn" data-order-edit="${i}">編輯</button>`}</div>
- <p class="oc-meta">${esc(orderMetaText(x))}</p><div class="oc-actions">${actions}</div>${x.photoStatus?`<small class="oc-status">${esc(x.photoStatus)}</small>`:''}</div></div>${edit}</article>`;
+ <p class="oc-meta">${esc(orderMetaText(x))}</p><div class="oc-actions">${actions}</div>${x.photoStatus?`<small class="oc-status">${esc(x.photoStatus)}</small>`:''}${x.pasteFallback&&!x.photoBusy?`<div class="oc-pastebox" contenteditable="true" data-paste-box="${i}" aria-label="長按這裡貼上照片"></div>`:''}</div></div>${edit}</article>`;
 }
 function renderOrderDraft(){
  const area=$('#orderResults');if(!area)return;const st=$('#orderOCRStatus');if(st)st.textContent=orderOCRStatus;
@@ -515,7 +515,8 @@ async function orderFindOfficial(x,useShareUrl){
  x.photoBusy=true;x.photoStatus='正在找官方照片…';renderOrderDraft();
  try{const data=await officialPhotoLookup(x,useShareUrl||x.officialUrl?(x.officialUrl||''):'');
   x.photoDiag=data.tried||null;if(data.imageUrl){if(data.productUrl)x.officialUrl=data.productUrl;x.photoBusy=false;await setDraftPhoto(x,data.imageUrl,'official');if(data.colorMatched===false&&x.photo)x.photoStatus='找到商品但沒對到顏色，請確認照片顏色';renderOrderDraft();return true}
-  x.photoStatus='找不到官方照片，請按「找圖」';
+  x._discontinued=!!data.discontinued;
+  x.photoStatus=data.discontinued?'官網已下架，請按「找圖」用 Google 找':'找不到官方照片，請按「找圖」';
  }catch(err){x.photoStatus='找不到官方照片，請按「找圖」'}
  x.photoBusy=false;renderOrderDraft();return false;
 }
@@ -523,10 +524,10 @@ async function orderFindOfficial(x,useShareUrl){
 async function orderAutoPhotos(force){
  const targets=orderActiveItems().filter(x=>!x.photo&&x.sku&&(force||!x._autoTried));if(!targets.length)return;
  const status=$('#geminiStatus');let done=0,found=0,next=0;orderAutoBusy=true;renderOrderDraft();
- const work=async()=>{while(next<targets.length){const x=targets[next++];x._autoTried=true;const ok=await orderFindOfficial(x,false);if(ok&&x.photo)found++;else if(!force)x.photoStatus='';done++;status.textContent=`正在找官方照片 ${done}/${targets.length}…`}};
+ const work=async()=>{while(next<targets.length){const x=targets[next++];x._autoTried=true;const ok=await orderFindOfficial(x,false);if(ok&&x.photo)found++;else if(!force&&!x._discontinued)x.photoStatus='';done++;status.textContent=`正在找官方照片 ${done}/${targets.length}…`}};
  try{await Promise.all([work(),work()])}finally{orderAutoBusy=false}
  const left=orderActiveItems().filter(x=>!x.photo).length;
- status.textContent=`自動找到 ${found} 件官方照片`+(left?`，${left} 件還沒有照片（可按「找圖」或批次上傳）。`:'，照片都齊了。');renderOrderDraft();
+ const gone=targets.filter(x=>x._discontinued&&!x.photo).length;status.textContent=`自動找到 ${found} 件官方照片`+(left?`，${left} 件還沒有照片`+(gone?`（其中 ${gone} 件官網已下架）`:'')+'，可按「找圖」或批次上傳。':'，照片都齊了。');renderOrderDraft();
 }
 $('#orderSaveBtn').addEventListener('click',async()=>{
  const selected=orderDraft.filter(x=>x.include&&x.category!=='排除'&&x.name.trim());if(!selected.length)return;
@@ -700,7 +701,11 @@ async function readClipboardImage(){
 }
 $('#orderResults').addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b)return;
- if(b.dataset.photoPaste!==undefined){const x=orderDraft[Number(b.dataset.photoPaste)];try{const src=await readClipboardImage();await setDraftPhoto(x,src,typeof src==='string'?'url':'clipboard')}catch(err){x.photoStatus=err.message;renderOrderDraft()}}
+ if(b.dataset.photoPaste!==undefined){const x=orderDraft[Number(b.dataset.photoPaste)];try{const src=await readClipboardImage();x.pasteFallback=false;await setDraftPhoto(x,src,typeof src==='string'?'url':'clipboard')}catch(err){
+  // iPhone 會跳出「貼上」泡泡，沒點到就會被拒絕；改提供「長按框框 → 貼上」，不需要剪貼簿權限。
+  const denied=err.name==='NotAllowedError'||err.name==='SecurityError';x.pasteFallback=true;
+  x.photoStatus=denied?'沒有取得貼上權限：請再按一次並點跳出的「貼上」，或長按下方框框選「貼上」':err.message;renderOrderDraft();
+  setTimeout(()=>document.querySelector(`[data-paste-box="${b.dataset.photoPaste}"]`)?.scrollIntoView({block:'nearest'}),50)}}
  if(b.dataset.photoUrl!==undefined){const i=Number(b.dataset.photoUrl),x=orderDraft[i],v=($(`[data-photo-url-input="${i}"]`)?.value||'').trim();if(!/^https:\/\//i.test(v)){x.photoStatus='請貼上 https:// 開頭的圖片網址';renderOrderDraft();return}await setDraftPhoto(x,v,'url')}
  if(b.dataset.photoToggle!==undefined){const x=orderDraft[Number(b.dataset.photoToggle)];if(x.photoCutout){x.photo=x.photoOriginal;x.photoCutout=false}else if(x.photoCutoutData){x.photo=x.photoCutoutData;x.photoCutout=true}renderOrderDraft()}
  if(b.dataset.photoRecut!==undefined){const x=orderDraft[Number(b.dataset.photoRecut)];if(!x?.photoOriginal?.startsWith('data:'))return;
@@ -740,3 +745,15 @@ $('#orderResults').addEventListener('change',async e=>{
  const bySku=plan.filter(p=>p[0]&&p[2]).length,left=plan.filter(p=>!p[0]).length;
  status.textContent=`已放入 ${n} 張照片（依貨號配對 ${bySku} 張）`+(left?`，${left} 張沒有對應商品`:'')+'。請檢查照片是否正確。';
 });
+
+
+// 長按框框 →「貼上」：用原生貼上事件讀圖片，不需要剪貼簿權限（iPhone 最穩定的方式）。
+$('#orderResults').addEventListener('paste',async e=>{
+ const box=e.target.closest('[data-paste-box]');if(!box)return;e.preventDefault();const x=orderDraft[Number(box.dataset.pasteBox)];if(!x)return;
+ const items=[...(e.clipboardData?.items||[])];const imgItem=items.find(it=>it.type.startsWith('image/'));
+ let src=imgItem?.getAsFile()||null;
+ if(!src){const m=(e.clipboardData?.getData('text/plain')||'').match(/https:\/\/\S+/i);if(m)src=m[0]}
+ if(!src){x.photoStatus='剪貼簿沒有圖片：請在 Google 長按照片選「拷貝」';renderOrderDraft();return}
+ x.pasteFallback=false;await setDraftPhoto(x,src,typeof src==='string'?'url':'clipboard');
+});
+$('#orderResults').addEventListener('beforeinput',e=>{if(e.target.closest('[data-paste-box]')&&e.inputType!=='insertFromPaste')e.preventDefault()});

@@ -159,3 +159,7 @@ input[hidden]{display:none!important}
 .order-bulk label.chip{margin:0;font-size:12px;cursor:pointer}
 .oc.is-hidden{display:none}
 .oc-diag{margin-top:8px;font-size:11px;color:#7a8a99}.oc-diag pre{white-space:pre-wrap;word-break:break-all;background:#f4f6f8;padding:8px;border-radius:8px;max-height:160px;overflow:auto}
+/* v0.3.7.9 長按貼上框 */
+.oc-pastebox{margin:8px 0 0 26px;min-height:44px;border:1.5px dashed #9fb8cf;border-radius:10px;background:#f6f9fb;display:flex;align-items:center;justify-content:center;color:transparent;caret-color:transparent;-webkit-user-select:text;user-select:text;outline:none;overflow:hidden;max-height:44px}
+.oc-pastebox:empty::before{content:'長按這裡 →「貼上」';color:#6b8aa8;font-size:13px;font-weight:600}
+.oc-pastebox:focus{border-color:#7896b5;background:#eef4f9}
